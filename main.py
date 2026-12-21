@@ -17,7 +17,7 @@ try:
     from utils.ConsultaOmie import listar_pedidos_com_rastreio, DATA_INICIO, DATA_FIM
     from utils.EnviaVnda import enviar_rastreio, marcar_enviado_pela_tpl, ETAPAS_ENVIADO
     from utils.RastreioTPL import eh_url_tpl, consultar_eventos, evento_de_envio
-    from utils.ApiTPL import SessaoTPL, _texto
+    from utils.ApiTPL import SessaoTPL, _texto, _primeiro
     log.info("Modulos importados OK")
 except Exception as e:
     log.error(f"Falha ao importar modulos: {e}")
@@ -99,9 +99,14 @@ def sincronizar_rastreios():
     ok = falhas = sem_order_code = ja_sincronizados = sem_url = 0
     candidatos_tpl = []
     api = {"casados": 0, "consultas": 0, "url_nova": 0, "url_diferente": 0,
-           "enviados": 0, "simulados_url": 0, "simulados_envio": 0}
+           "enviados": 0, "simulados_url": 0, "simulados_envio": 0, "por_campo": {}}
 
     sessao_tpl, indice_tpl = _abrir_api_tpl()
+    if sessao_tpl:
+        # diagnóstico: nº do Omie que coincide com o nº do pedido NA TPL (não é usado p/ casar)
+        ordens_tpl = set(getattr(sessao_tpl, "numero_por_id", {}).values())
+        coincid = sum(1 for p in pedidos if _texto(p.get("numero_pedido")) in ordens_tpl)
+        log.info(f"API TPL: nº do Omie igual a algum 'order' da TPL: {coincid}/{len(pedidos)} (só diagnóstico).")
 
     for pedido in pedidos:
         order_code = str(_order_code_da_vnda(pedido)).strip()
@@ -122,9 +127,17 @@ def sincronizar_rastreios():
 
         # --- API TPL: URL de rastreio e embarque direto da TPL ---
         detalhe = None
-        id_tpl = indice_tpl.get(order_code) or indice_tpl.get(_texto(pedido.get("numero_pedido")))
+        id_tpl, campo_tpl = SessaoTPL.casar(indice_tpl, order_code, pedido.get("numero_pedido"))
         if id_tpl:
             api["casados"] += 1
+            api["por_campo"][campo_tpl] = api["por_campo"].get(campo_tpl, 0) + 1
+            if api["casados"] <= 5 and sessao_tpl:
+                item = getattr(sessao_tpl, "itens", {}).get(id_tpl) or {}
+                erp = item.get("erp") or {}
+                log.info(f"[{order_code}] casado na TPL por {campo_tpl}: Omie nº {pedido.get('numero_pedido')!r}, "
+                         f"TPL order {item.get('order')!r}, erp.numeroloja {erp.get('numeroloja')!r}, "
+                         f"erp.numeropedido {erp.get('numeropedido')!r}, "
+                         f"NF {(_primeiro(item.get('invoice')) or {}).get('number')!r}")
         precisa_api = (sessao_tpl and id_tpl and not registro["enviado"]
                        and agora - registro["tpl_checado"] >= SHIP_TPL_INTERVALO_MIN * 60)
         if precisa_api and api["consultas"] < TPL_API_MAX_POR_RUN:
@@ -243,8 +256,8 @@ def sincronizar_rastreios():
     log.info(f"  Sem order_code Vnda:     {sem_order_code}")
     log.info(f"  Sem URL (Omie nem TPL):  {sem_url}")
     if sessao_tpl:
-        log.info(f"  API TPL: casados {api['casados']}/{total}, consultas {api['consultas']}, "
-                 f"URL diferente do Omie {api['url_diferente']}")
+        log.info(f"  API TPL: casados {api['casados']}/{total} {api['por_campo']}, "
+                 f"consultas {api['consultas']}, URL diferente do Omie {api['url_diferente']}")
         if TPL_API_MODO == "ativo":
             log.info(f"  API TPL: URLs novas {api['url_nova']}, marcados enviado {api['enviados']}")
         else:

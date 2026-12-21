@@ -17,6 +17,10 @@ TPL_BASE_URL = os.getenv("TPL_BASE_URL") or "https://oms.tpl.com.br/api"
 TPL_APIKEY   = os.getenv("TPL_APIKEY")
 TPL_TOKEN    = os.getenv("TPL_TOKEN")
 TPL_EMAIL    = os.getenv("TPL_EMAIL")
+# Página pública de rastreio: https://oms.tpl.com.br/tracking/<cliente>/-/<nº do pedido na TPL>
+# (o nº do pedido na TPL é o campo "order" do get/ordererp)
+TPL_CLIENTE_RASTREIO = os.getenv("TPL_CLIENTE_RASTREIO") or "341"
+URL_RASTREIO = "https://oms.tpl.com.br/tracking/{cliente}/-/{numero}"
 
 # order.code (situação macro) que só existem depois que o pacote saiu da TPL
 CODIGOS_ENVIADO = {60, 70, 75, 80, 90, 100, 110, 300, 400, 411, 500, 510,
@@ -58,6 +62,7 @@ def _texto(valor):
 class SessaoTPL:
     def __init__(self, auth):
         self.auth = auth
+        self.numero_por_id = {}  # id interno TPL -> nº do pedido na TPL ("order")
 
     @classmethod
     def abrir(cls):
@@ -85,8 +90,10 @@ class SessaoTPL:
 
     def indice_pedidos(self, data_inicio, data_fim):
         """
-        {chave: id_tpl} com todos os números pelos quais o pedido pode ser achado:
-        número na loja, número no ERP e número do pedido na TPL.
+        Lista os pedidos do período e monta os índices de casamento.
+        Casamento só pelos campos que vêm do ERP/loja (erp.numeroloja, erp.numeropedido).
+        O "order" é o número do pedido NA TPL: é usado para montar a URL pública, nunca
+        para casar com o Omie (os dois são sequenciais na mesma faixa e podem coincidir).
         """
         data = _post("get/ordererp", {"auth": self.auth, "status": 2,
                                       "begin": data_inicio, "end": data_fim}, timeout=120)
@@ -94,18 +101,39 @@ class SessaoTPL:
             log.warning(f"API TPL: get/ordererp sem lista (code={(data or {}).get('code')}).")
             return {}, []
         lista = data["list"]
+        self.itens = {}
         indice = {}
+        preenchidos = {"numeroloja": 0, "numeropedido": 0}
         for item in lista:
             id_tpl = item.get("id")
             if not id_tpl:
                 continue
+            self.itens[id_tpl] = item
+            if _texto(item.get("order")):
+                self.numero_por_id[id_tpl] = _texto(item.get("order"))
             erp = item.get("erp") or {}
-            for chave in (erp.get("numeroloja"), erp.get("numeropedido"), item.get("order")):
-                chave = _texto(chave)
+            for campo in ("numeroloja", "numeropedido"):
+                chave = _texto(erp.get(campo))
                 if chave:
-                    indice.setdefault(chave, id_tpl)
-        log.info(f"API TPL: {len(lista)} pedidos no período {data_inicio}–{data_fim}.")
+                    preenchidos[campo] += 1
+                    indice.setdefault((campo, chave), id_tpl)
+        log.info(f"API TPL: {len(lista)} pedidos no período {data_inicio}–{data_fim} "
+                 f"(com erp.numeroloja: {preenchidos['numeroloja']}, "
+                 f"com erp.numeropedido: {preenchidos['numeropedido']}).")
         return indice, lista
+
+    @staticmethod
+    def casar(indice, order_code, numero_omie):
+        """
+        (id_tpl, campo) do pedido da TPL que corresponde ao pedido do Omie, ou (None, None).
+        Código da Vnda → erp.numeroloja ou erp.numeropedido; nº do Omie → erp.numeropedido.
+        """
+        order_code, numero_omie = _texto(order_code), _texto(numero_omie)
+        for campo, chave in (("numeroloja", order_code), ("numeropedido", order_code),
+                             ("numeropedido", numero_omie)):
+            if chave and (campo, chave) in indice:
+                return indice[(campo, chave)], f"{campo}={'vnda' if chave == order_code else 'omie'}"
+        return None, None
 
     def detalhe(self, id_tpl):
         """
@@ -123,11 +151,17 @@ class SessaoTPL:
         except (TypeError, ValueError):
             status = None
         embarque = _texto(eventos.get("dispatched"))
+        url = _texto(envio.get("trackerurl"))
+        if not url and self.numero_por_id.get(id_tpl):
+            # a API não devolve trackerurl: monta a URL pública com o nº do pedido na TPL
+            url = URL_RASTREIO.format(cliente=TPL_CLIENTE_RASTREIO, numero=self.numero_por_id[id_tpl])
         return {
-            "url": _texto(envio.get("trackerurl")),
+            "url": url,
             "status": status,
             "status_msg": _texto(pedido.get("message")),
             "embarque": embarque,
             "transportadora": _texto(envio.get("nick")),
-            "enviado": bool(embarque) or status in CODIGOS_ENVIADO,
+            # só o status macro decide: a data de embarque sozinha já apareceu em pedido
+            # com status de armazém (ex.: 20), então não basta
+            "enviado": status in CODIGOS_ENVIADO,
         }
