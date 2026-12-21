@@ -52,7 +52,7 @@ TPL_API_MODO = (os.getenv("TPL_API_MODO") or "simular").strip().lower()
 # Tempo máximo de processamento por run (min). Ao estourar, para, salva o progresso e
 # deixa o resto para o próximo run — o job tem timeout e, se for cortado, nada é salvo.
 TEMPO_MAX_MIN = int(os.getenv("TEMPO_MAX_MIN") or 35)
-TPL_API_MAX_POR_RUN = int(os.getenv("TPL_API_MAX_POR_RUN") or 400)
+TPL_API_MAX_POR_RUN = int(os.getenv("TPL_API_MAX_POR_RUN") or 1500)  # o tempo máximo também limita
 
 
 def _carregar_estado():
@@ -99,7 +99,9 @@ def sincronizar_rastreios():
     # gastam-se sempre nos mesmos pedidos do início da lista e os do fim nunca são vistos.
     def _prioridade(p):
         reg = estado.get(str(_order_code_da_vnda(p)).strip(), {})
-        return (bool(reg.get("enviado")), reg.get("tpl_checado", 0))
+        tem_url = bool(p.get("url_rastreio") or reg.get("url"))
+        # sem URL primeiro (cliente sem link nenhum), depois não enviados, depois o mais antigo
+        return (tem_url, bool(reg.get("enviado")), reg.get("tpl_checado", 0))
     pedidos.sort(key=_prioridade)
     log.info(f"Envio pela página TPL: modo={SHIP_TPL_MODO}, intervalo={SHIP_TPL_INTERVALO_MIN} min, "
              f"máx {SHIP_TPL_MAX_POR_RUN} páginas/execução. API TPL: modo={TPL_API_MODO}.")
