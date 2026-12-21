@@ -94,6 +94,13 @@ def sincronizar_rastreios():
 
     estado = _carregar_estado()
     log.info(f"Estado carregado: {len(estado)} pedidos já sincronizados.")
+    # Prioridade: pedidos ainda não enviados e consultados na TPL há mais tempo vêm primeiro.
+    # Sem isso, o limite de consultas por run (TPL_API_MAX_POR_RUN) e o tempo máximo
+    # gastam-se sempre nos mesmos pedidos do início da lista e os do fim nunca são vistos.
+    def _prioridade(p):
+        reg = estado.get(str(_order_code_da_vnda(p)).strip(), {})
+        return (bool(reg.get("enviado")), reg.get("tpl_checado", 0))
+    pedidos.sort(key=_prioridade)
     log.info(f"Envio pela página TPL: modo={SHIP_TPL_MODO}, intervalo={SHIP_TPL_INTERVALO_MIN} min, "
              f"máx {SHIP_TPL_MAX_POR_RUN} páginas/execução. API TPL: modo={TPL_API_MODO}.")
     novo_estado = {}
