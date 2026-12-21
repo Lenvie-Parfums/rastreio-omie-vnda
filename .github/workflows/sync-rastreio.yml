@@ -51,6 +51,11 @@ jobs:
           DIAS_RETROATIVOS: ${{ vars.DIAS_RETROATIVOS }}
           # Marcar enviado na Vnda pelo histórico da TPL: desligado | simular (padrão) | ativo
           SHIP_TPL_MODO:   ${{ vars.SHIP_TPL_MODO }}
+          # API REST da TPL (URL de rastreio + embarque): desligado | simular (padrão) | ativo
+          TPL_API_MODO:    ${{ vars.TPL_API_MODO }}
+          TPL_APIKEY:      ${{ secrets.TPL_APIKEY }}
+          TPL_TOKEN:       ${{ secrets.TPL_TOKEN }}
+          TPL_EMAIL:       ${{ secrets.TPL_EMAIL }}
           VNDA_BASE_URL:   ${{ secrets.VNDA_BASE_URL }}
           VNDA_TOKEN:      ${{ secrets.VNDA_TOKEN }}
           VNDA_SHOP_HOST:  ${{ secrets.VNDA_SHOP_HOST }}

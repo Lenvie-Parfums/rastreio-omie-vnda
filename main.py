@@ -14,9 +14,10 @@ log = logging.getLogger(__name__)
 log.info("Iniciando sincronizacao de rastreio Omie -> Vnda...")
 
 try:
-    from utils.ConsultaOmie import listar_pedidos_com_rastreio
+    from utils.ConsultaOmie import listar_pedidos_com_rastreio, DATA_INICIO, DATA_FIM
     from utils.EnviaVnda import enviar_rastreio, marcar_enviado_pela_tpl, ETAPAS_ENVIADO
     from utils.RastreioTPL import eh_url_tpl, consultar_eventos, evento_de_envio
+    from utils.ApiTPL import SessaoTPL, _texto
     log.info("Modulos importados OK")
 except Exception as e:
     log.error(f"Falha ao importar modulos: {e}")
@@ -45,6 +46,11 @@ SHIP_TPL_INTERVALO_MIN = int(os.getenv("SHIP_TPL_INTERVALO_MIN") or 120)
 # Limite de páginas TPL lidas por execução (as mais antigas primeiro)
 SHIP_TPL_MAX_POR_RUN = int(os.getenv("SHIP_TPL_MAX_POR_RUN") or 150)
 
+# API REST da TPL (URL de rastreio + embarque sem depender do Omie):
+#   desligado | simular (padrão: só loga) | ativo
+TPL_API_MODO = (os.getenv("TPL_API_MODO") or "simular").strip().lower()
+TPL_API_MAX_POR_RUN = int(os.getenv("TPL_API_MAX_POR_RUN") or 400)
+
 
 def _carregar_estado():
     try:
@@ -62,20 +68,40 @@ def _salvar_estado(estado):
         json.dump(estado, f, ensure_ascii=False, indent=0, sort_keys=True)
 
 
+def _abrir_api_tpl():
+    if TPL_API_MODO == "desligado":
+        return None, {}
+    sessao = SessaoTPL.abrir()
+    if not sessao:
+        return None, {}
+    indice, lista = sessao.indice_pedidos(DATA_INICIO, DATA_FIM)
+    if lista:
+        exemplo = lista[0]
+        log.info(f"API TPL: campos do pedido={sorted(exemplo)}; erp={sorted(exemplo.get('erp') or {})}; "
+                 f"exemplo id={exemplo.get('id')!r} order={exemplo.get('order')!r} "
+                 f"numeropedido={(exemplo.get('erp') or {}).get('numeropedido')!r} "
+                 f"numeroloja={(exemplo.get('erp') or {}).get('numeroloja')!r}")
+    return sessao, indice
+
+
 def sincronizar_rastreios():
     pedidos = listar_pedidos_com_rastreio()
     total = len(pedidos)
-    log.info(f"Pedidos com rastreio a processar: {total}")
+    log.info(f"Pedidos a processar: {total}")
 
     estado = _carregar_estado()
     log.info(f"Estado carregado: {len(estado)} pedidos já sincronizados.")
-    log.info(f"Envio pela TPL: modo={SHIP_TPL_MODO}, intervalo={SHIP_TPL_INTERVALO_MIN} min, "
-             f"máx {SHIP_TPL_MAX_POR_RUN} páginas/execução.")
+    log.info(f"Envio pela página TPL: modo={SHIP_TPL_MODO}, intervalo={SHIP_TPL_INTERVALO_MIN} min, "
+             f"máx {SHIP_TPL_MAX_POR_RUN} páginas/execução. API TPL: modo={TPL_API_MODO}.")
     novo_estado = {}
     agora = time.time()
 
-    ok = falhas = sem_order_code = ja_sincronizados = 0
+    ok = falhas = sem_order_code = ja_sincronizados = sem_url = 0
     candidatos_tpl = []
+    api = {"casados": 0, "consultas": 0, "url_nova": 0, "url_diferente": 0,
+           "enviados": 0, "simulados_url": 0, "simulados_envio": 0}
+
+    sessao_tpl, indice_tpl = _abrir_api_tpl()
 
     for pedido in pedidos:
         order_code = str(_order_code_da_vnda(pedido)).strip()
@@ -93,6 +119,47 @@ def sincronizar_rastreios():
             "tpl_checado": anterior.get("tpl_checado", 0),
         }
         novo_estado[order_code] = registro
+
+        # --- API TPL: URL de rastreio e embarque direto da TPL ---
+        detalhe = None
+        id_tpl = indice_tpl.get(order_code) or indice_tpl.get(_texto(pedido.get("numero_pedido")))
+        if id_tpl:
+            api["casados"] += 1
+        precisa_api = (sessao_tpl and id_tpl and not registro["enviado"]
+                       and agora - registro["tpl_checado"] >= SHIP_TPL_INTERVALO_MIN * 60)
+        if precisa_api and api["consultas"] < TPL_API_MAX_POR_RUN:
+            api["consultas"] += 1
+            detalhe = sessao_tpl.detalhe(id_tpl)
+            if detalhe:
+                registro["tpl_checado"] = int(time.time())
+            time.sleep(0.5)
+
+        if detalhe and detalhe["url"]:
+            if url and url != detalhe["url"]:
+                api["url_diferente"] += 1
+                log.warning(f"[{order_code}] URL no Omie difere da API TPL "
+                            f"({url} x {detalhe['url']}) — mantida a do Omie.")
+            elif not url:
+                if TPL_API_MODO == "ativo":
+                    url = detalhe["url"]
+                    registro["url"] = url
+                    api["url_nova"] += 1
+                    log.info(f"[{order_code}] URL de rastreio obtida na API TPL (sem rastreio no Omie).")
+                else:
+                    api["simulados_url"] += 1
+                    log.info(f"[{order_code}] [SIMULAÇÃO API TPL] gravaria URL {detalhe['url']} "
+                             f"(TPL id {id_tpl}, status {detalhe['status']} {detalhe['status_msg']!r}, "
+                             f"embarque {detalhe['embarque'] or '-'}, {detalhe['transportadora'] or '-'})")
+
+        if not url and etapa not in ETAPAS_ENVIADO:
+            sem_url += 1
+            registro["url"] = anterior.get("url")
+            if detalhe and detalhe["enviado"]:  # só em simulação chega aqui com sinal de envio
+                api["simulados_envio"] += 1
+                log.info(f"[{order_code}] [SIMULAÇÃO API TPL] marcaria como enviado "
+                         f"(status {detalhe['status']} {detalhe['status_msg']!r}, "
+                         f"embarque {detalhe['embarque'] or '-'})")
+            continue
 
         if anterior.get("url") == url and anterior.get("etapa") == etapa:
             ja_sincronizados += 1
@@ -122,6 +189,20 @@ def sincronizar_rastreios():
                 time.sleep(1)
                 continue
             time.sleep(1)
+
+        # --- Enviado pela API TPL (embarque/status) ---
+        if detalhe and detalhe["enviado"] and not registro["enviado"]:
+            sinal = (detalhe["embarque"] or "-", f"API TPL status {detalhe['status']} {detalhe['status_msg']}")
+            if TPL_API_MODO == "ativo":
+                if marcar_enviado_pela_tpl(order_code, sinal, simular=False):
+                    registro["enviado"] = True
+                    api["enviados"] += 1
+            else:
+                api["simulados_envio"] += 1
+                marcar_enviado_pela_tpl(order_code, sinal, simular=True)
+            continue
+        if detalhe:
+            continue  # a API já respondeu por este pedido; não precisa ler a página
 
         if (SHIP_TPL_MODO != "desligado" and not registro["enviado"] and eh_url_tpl(url)
                 and agora - registro["tpl_checado"] >= SHIP_TPL_INTERVALO_MIN * 60):
@@ -160,7 +241,16 @@ def sincronizar_rastreios():
     log.info(f"  Sucesso:                 {ok}")
     log.info(f"  Falhas:                  {falhas}")
     log.info(f"  Sem order_code Vnda:     {sem_order_code}")
-    log.info(f"  TPL a consultar:         {len(candidatos_tpl)} (lidos {tpl_lidos}, falhas {tpl_falhas})")
+    log.info(f"  Sem URL (Omie nem TPL):  {sem_url}")
+    if sessao_tpl:
+        log.info(f"  API TPL: casados {api['casados']}/{total}, consultas {api['consultas']}, "
+                 f"URL diferente do Omie {api['url_diferente']}")
+        if TPL_API_MODO == "ativo":
+            log.info(f"  API TPL: URLs novas {api['url_nova']}, marcados enviado {api['enviados']}")
+        else:
+            log.info(f"  API TPL (simulação, nada gravado): URLs que gravaria {api['simulados_url']}, "
+                     f"enviados que marcaria {api['simulados_envio']}")
+    log.info(f"  Página TPL a consultar:  {len(candidatos_tpl)} (lidos {tpl_lidos}, falhas {tpl_falhas})")
     if SHIP_TPL_MODO == "ativo":
         log.info(f"  Marcados enviado (TPL):  {tpl_enviados}")
     else:

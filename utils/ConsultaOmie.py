@@ -108,12 +108,13 @@ def listar_pedidos_com_rastreio():
                 rastreio   = frete.get("codigo_rastreio", "") or frete.get("link_rastreio", "") or ""
                 transp     = str(frete.get("codigo_transportadora", "") or "")
 
-                if not rastreio:
-                    sem_rastreio.append(order_code or f"omie:{numero}")
-                    continue
                 if not order_code:
-                    sem_order_code.append(str(numero))
+                    if rastreio:
+                        sem_order_code.append(str(numero))
                     continue
+                if not rastreio:
+                    # entra assim mesmo: a URL pode vir da API da TPL
+                    sem_rastreio.append(order_code)
                 # um pedido pode aparecer em mais de uma etapa: vale a mais avançada
                 anterior = por_numero.get(numero)
                 if anterior and int(anterior["etapa"]) >= int(etapa):
@@ -138,5 +139,6 @@ def listar_pedidos_com_rastreio():
                     f"— nº Omie: {', '.join(sem_order_code)}")
 
     resultados = list(por_numero.values())
-    log.info(f"Total pedidos com rastreio e order_code: {len(resultados)}")
+    log.info(f"Total pedidos com order_code: {len(resultados)} "
+             f"({len(resultados) - len(sem_rastreio)} com rastreio no Omie)")
     return resultados
