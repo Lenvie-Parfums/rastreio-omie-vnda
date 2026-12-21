@@ -16,7 +16,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: write   # necessário para o keep-alive reativar o workflow
@@ -53,6 +53,8 @@ jobs:
           TPL_API_MODO:    ${{ vars.TPL_API_MODO }}
           # Minutos até reconsultar na TPL um pedido ainda não enviado (padrão 120)
           SHIP_TPL_INTERVALO_MIN: ${{ vars.SHIP_TPL_INTERVALO_MIN }}
+          # Minutos de processamento por run antes de parar e salvar (padrão 35)
+          TEMPO_MAX_MIN:   ${{ vars.TEMPO_MAX_MIN }}
           TPL_APIKEY:      ${{ secrets.TPL_APIKEY }}
           TPL_TOKEN:       ${{ secrets.TPL_TOKEN }}
           TPL_EMAIL:       ${{ secrets.TPL_EMAIL }}

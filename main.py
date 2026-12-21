@@ -49,6 +49,9 @@ SHIP_TPL_MAX_POR_RUN = int(os.getenv("SHIP_TPL_MAX_POR_RUN") or 150)
 # API REST da TPL (URL de rastreio + embarque sem depender do Omie):
 #   desligado | simular (padrão: só loga) | ativo
 TPL_API_MODO = (os.getenv("TPL_API_MODO") or "simular").strip().lower()
+# Tempo máximo de processamento por run (min). Ao estourar, para, salva o progresso e
+# deixa o resto para o próximo run — o job tem timeout e, se for cortado, nada é salvo.
+TEMPO_MAX_MIN = int(os.getenv("TEMPO_MAX_MIN") or 35)
 TPL_API_MAX_POR_RUN = int(os.getenv("TPL_API_MAX_POR_RUN") or 400)
 
 
@@ -108,7 +111,18 @@ def sincronizar_rastreios():
         coincid = sum(1 for p in pedidos if _texto(p.get("numero_pedido")) in ordens_tpl)
         log.info(f"API TPL: nº do Omie igual a algum 'order' da TPL: {coincid}/{len(pedidos)} (só diagnóstico).")
 
-    for pedido in pedidos:
+    interrompido = 0
+    for i, pedido in enumerate(pedidos):
+        if time.time() - agora > TEMPO_MAX_MIN * 60:
+            # guarda o estado anterior dos que faltaram, para não perdê-lo
+            for resto in pedidos[i:]:
+                oc = str(_order_code_da_vnda(resto)).strip()
+                if oc and oc in estado:
+                    novo_estado.setdefault(oc, estado[oc])
+            interrompido = total - i
+            log.warning(f"Tempo máximo de {TEMPO_MAX_MIN} min atingido: {interrompido} pedidos "
+                        f"ficam para o próximo run.")
+            break
         order_code = str(_order_code_da_vnda(pedido)).strip()
         if not order_code:
             log.warning(f"Pedido {pedido.get('numero_pedido')} sem order_code Vnda. Pulando.")
@@ -258,7 +272,7 @@ def sincronizar_rastreios():
 
     log.info("=" * 60)
     log.info("RESUMO (Omie -> Vnda)")
-    log.info(f"  Pedidos processados:     {total}")
+    log.info(f"  Pedidos processados:     {total - interrompido} de {total}")
     log.info(f"  Já sincronizados (pulo): {ja_sincronizados}")
     log.info(f"  Sucesso:                 {ok}")
     log.info(f"  Falhas:                  {falhas}")
