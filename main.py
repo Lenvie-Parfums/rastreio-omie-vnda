@@ -99,11 +99,11 @@ def sincronizar_rastreios():
     ok = falhas = sem_order_code = ja_sincronizados = sem_url = 0
     candidatos_tpl = []
     api = {"casados": 0, "consultas": 0, "url_nova": 0, "url_diferente": 0,
-           "enviados": 0, "simulados_url": 0, "simulados_envio": 0, "por_campo": {}}
+           "enviados": 0, "simulados_url": 0, "simulados_envio": 0, "por_campo": {}, "rejeitados": 0}
 
     sessao_tpl, indice_tpl = _abrir_api_tpl()
     if sessao_tpl:
-        # diagnóstico: nº do Omie que coincide com o nº do pedido NA TPL (não é usado p/ casar)
+        # diagnóstico: quantos nº do Omie existem como "order" na TPL (casar ainda confere a data)
         ordens_tpl = set(getattr(sessao_tpl, "numero_por_id", {}).values())
         coincid = sum(1 for p in pedidos if _texto(p.get("numero_pedido")) in ordens_tpl)
         log.info(f"API TPL: nº do Omie igual a algum 'order' da TPL: {coincid}/{len(pedidos)} (só diagnóstico).")
@@ -127,15 +127,24 @@ def sincronizar_rastreios():
 
         # --- API TPL: URL de rastreio e embarque direto da TPL ---
         detalhe = None
-        id_tpl, campo_tpl = SessaoTPL.casar(indice_tpl, order_code, pedido.get("numero_pedido"))
+        id_tpl, campo_tpl = (sessao_tpl.casar(indice_tpl, order_code, pedido.get("numero_pedido"),
+                                               pedido.get("data_inclusao"))
+                             if sessao_tpl else (None, None))
+        if not id_tpl and campo_tpl:
+            api["rejeitados"] += 1
+            if api["rejeitados"] <= 3:
+                item = getattr(sessao_tpl, "itens", {}).get(indice_tpl.get(("order", _texto(pedido.get("numero_pedido"))))) or {}
+                log.info(f"[{order_code}] NÃO casado ({campo_tpl}): Omie nº {pedido.get('numero_pedido')!r} "
+                         f"incluído {pedido.get('data_inclusao')!r}, TPL insert {item.get('insert')!r}")
         if id_tpl:
             api["casados"] += 1
             api["por_campo"][campo_tpl] = api["por_campo"].get(campo_tpl, 0) + 1
             if api["casados"] <= 5 and sessao_tpl:
                 item = getattr(sessao_tpl, "itens", {}).get(id_tpl) or {}
                 erp = item.get("erp") or {}
-                log.info(f"[{order_code}] casado na TPL por {campo_tpl}: Omie nº {pedido.get('numero_pedido')!r}, "
-                         f"TPL order {item.get('order')!r}, erp.numeroloja {erp.get('numeroloja')!r}, "
+                log.info(f"[{order_code}] casado na TPL por {campo_tpl}: Omie nº {pedido.get('numero_pedido')!r} "
+                         f"incluído {pedido.get('data_inclusao')!r}, TPL order {item.get('order')!r} "
+                         f"insert {item.get('insert')!r}, erp.numeroloja {erp.get('numeroloja')!r}, "
                          f"erp.numeropedido {erp.get('numeropedido')!r}, "
                          f"NF {(_primeiro(item.get('invoice')) or {}).get('number')!r}")
         precisa_api = (sessao_tpl and id_tpl and not registro["enviado"]
@@ -257,6 +266,7 @@ def sincronizar_rastreios():
     log.info(f"  Sem URL (Omie nem TPL):  {sem_url}")
     if sessao_tpl:
         log.info(f"  API TPL: casados {api['casados']}/{total} {api['por_campo']}, "
+                 f"rejeitados por data {api['rejeitados']}, "
                  f"consultas {api['consultas']}, URL diferente do Omie {api['url_diferente']}")
         if TPL_API_MODO == "ativo":
             log.info(f"  API TPL: URLs novas {api['url_nova']}, marcados enviado {api['enviados']}")

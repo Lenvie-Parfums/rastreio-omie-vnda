@@ -126,6 +126,8 @@ def listar_pedidos_com_rastreio():
                     "url_rastreio":             rastreio,
                     "transportadora":           transp,
                     "etapa":                    etapa,
+                    "data_inclusao":            (ped.get("infoCadastro") or {}).get("dInc")
+                                                or cab.get("data_previsao") or "",
                 }
 
             log.info(f"  Etapa {etapa} | Pagina {pagina}/{total_paginas}: {len(pedidos)} pedidos")
