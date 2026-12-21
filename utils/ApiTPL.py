@@ -187,7 +187,8 @@ class SessaoTPL:
             "status_msg": _texto(pedido.get("message")),
             "embarque": embarque,
             "transportadora": _texto(envio.get("nick")),
-            # só o status macro decide: a data de embarque sozinha já apareceu em pedido
-            # com status de armazém (ex.: 20), então não basta
-            "enviado": status in CODIGOS_ENVIADO,
+            # enviado = "Embarque Confirmado" na TPL (data de embarque válida) ou status da
+            # transportadora (coletado em diante). O embarque vale mesmo com status de armazém
+            # (20, 1150, 10003): a página de rastreio confirma a saída nesses casos.
+            "enviado": status in CODIGOS_ENVIADO or _data(embarque) is not None,
         }
