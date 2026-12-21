@@ -36,8 +36,8 @@ def _post(metodo, payload, timeout=60, tentativas=3):
             try:
                 return resp.json()
             except ValueError:
-                log.warning(f"TPL {metodo}: resposta inválida (HTTP {resp.status_code}) "
-                            f"(tentativa {tentativa})")
+                log.warning(f"TPL {metodo}: resposta não-JSON (HTTP {resp.status_code}, "
+                            f"{len(resp.text or '')} bytes) (tentativa {tentativa})")
         except requests.exceptions.RequestException as e:
             log.warning(f"TPL {metodo}: falha de conexão (tentativa {tentativa}): {e}")
         time.sleep(5 * tentativa)
@@ -67,15 +67,20 @@ class SessaoTPL:
             return None
         data = _post("get/auth", {"apikey": TPL_APIKEY, "token": TPL_TOKEN, "email": TPL_EMAIL},
                      timeout=30, tentativas=2)
-        if data and data.get("auth"):
+        data = data if isinstance(data, dict) else {}
+        auth = data.get("auth") or data.get("token")
+        if auth:
             log.info("API TPL: autenticado.")
-            return cls(data["auth"])
-        code = (data or {}).get("code")
-        if code == 400:
+            return cls(auth)
+        code = data.get("code")
+        if str(code) == "400":
             log.warning("API TPL: token desta chave já foi emitido na última hora "
                         "(outra execução ou outro sistema com a mesma chave) — seguindo sem a API.")
         else:
-            log.warning(f"API TPL: falha na autenticação (code={code}) — seguindo sem a API.")
+            # só nomes de campos e mensagens de status: nunca valores de credencial
+            log.warning(f"API TPL: falha na autenticação (code={code!r}, campos={sorted(data)}, "
+                        f"message={str(data.get('message') or data.get('msg') or '')[:120]!r}) "
+                        f"— seguindo sem a API.")
         return None
 
     def indice_pedidos(self, data_inicio, data_fim):
