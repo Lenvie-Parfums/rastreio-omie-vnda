@@ -9,6 +9,7 @@ Regra da TPL: get/auth entrega UM token por hora por chave. Uma segunda chamada
 dentro da hora devolve code 400 sem token — aí esta execução segue sem a API.
 """
 import os, json, time, logging
+from datetime import datetime
 import requests
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,18 @@ URL_RASTREIO = "https://oms.tpl.com.br/tracking/{cliente}/-/{numero}"
 # order.code (situação macro) que só existem depois que o pacote saiu da TPL
 CODIGOS_ENVIADO = {60, 70, 75, 80, 90, 100, 110, 300, 400, 411, 500, 510,
                    1010, 1020, 1040, 1100, 10004}
+
+
+def _data(valor):
+    """date de 'aaaa-mm-dd[ hh:mm[:ss]]' ou 'dd/mm/aaaa[ hh:mm[:ss]]', ou None."""
+    texto = _texto(valor)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d",
+                "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(texto[:len(datetime.now().strftime(fmt))], fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def credenciais_ok():
@@ -91,9 +104,8 @@ class SessaoTPL:
     def indice_pedidos(self, data_inicio, data_fim):
         """
         Lista os pedidos do período e monta os índices de casamento.
-        Casamento só pelos campos que vêm do ERP/loja (erp.numeroloja, erp.numeropedido).
-        O "order" é o número do pedido NA TPL: é usado para montar a URL pública, nunca
-        para casar com o Omie (os dois são sequenciais na mesma faixa e podem coincidir).
+        Índice por erp.numeroloja, erp.numeropedido e "order" (nº do pedido na TPL, que é o
+        da URL pública). O casamento pelo "order" só vale com a data conferida (ver casar).
         """
         data = _post("get/ordererp", {"auth": self.auth, "status": 2,
                                       "begin": data_inicio, "end": data_fim}, timeout=120)
@@ -117,22 +129,36 @@ class SessaoTPL:
                 if chave:
                     preenchidos[campo] += 1
                     indice.setdefault((campo, chave), id_tpl)
+            if _texto(item.get("order")):
+                indice.setdefault(("order", _texto(item.get("order"))), id_tpl)
         log.info(f"API TPL: {len(lista)} pedidos no período {data_inicio}–{data_fim} "
                  f"(com erp.numeroloja: {preenchidos['numeroloja']}, "
                  f"com erp.numeropedido: {preenchidos['numeropedido']}).")
         return indice, lista
 
-    @staticmethod
-    def casar(indice, order_code, numero_omie):
+    # o pedido entra na TPL no mesmo dia ou poucos dias depois de ser incluído no Omie
+    DIAS_MAX_OMIE_TPL = 5
+
+    def casar(self, indice, order_code, numero_omie, data_omie=None):
         """
-        (id_tpl, campo) do pedido da TPL que corresponde ao pedido do Omie, ou (None, None).
-        Código da Vnda → erp.numeroloja ou erp.numeropedido; nº do Omie → erp.numeropedido.
+        (id_tpl, campo) do pedido da TPL que corresponde ao pedido do Omie, ou (None, motivo).
+        1. código da Vnda → erp.numeroloja / erp.numeropedido
+        2. nº do Omie → erp.numeropedido
+        3. nº do Omie → "order" da TPL, SÓ se a data de entrada na TPL bater com a
+           inclusão no Omie (0 a DIAS_MAX_OMIE_TPL dias depois) — evita coincidência de números.
         """
         order_code, numero_omie = _texto(order_code), _texto(numero_omie)
-        for campo, chave in (("numeroloja", order_code), ("numeropedido", order_code),
-                             ("numeropedido", numero_omie)):
+        for campo, chave, origem in (("numeroloja", order_code, "vnda"), ("numeropedido", order_code, "vnda"),
+                                     ("numeropedido", numero_omie, "omie")):
             if chave and (campo, chave) in indice:
-                return indice[(campo, chave)], f"{campo}={'vnda' if chave == order_code else 'omie'}"
+                return indice[(campo, chave)], f"{campo}={origem}"
+        if numero_omie and ("order", numero_omie) in indice:
+            id_tpl = indice[("order", numero_omie)]
+            item = getattr(self, "itens", {}).get(id_tpl) or {}
+            d_tpl, d_omie = _data(item.get("insert")), _data(data_omie)
+            if d_tpl and d_omie and 0 <= (d_tpl - d_omie).days <= self.DIAS_MAX_OMIE_TPL:
+                return id_tpl, "order=omie"
+            return None, "order=omie com data incompatível"
         return None, None
 
     def detalhe(self, id_tpl):
