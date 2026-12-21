@@ -21,8 +21,13 @@ def _headers():
 
 
 def buscar_package_code(order_code, max_retries=3):
+    pacote = buscar_pacote(order_code, max_retries)
+    return pacote.get("code") if pacote else None
+
+
+def buscar_pacote(order_code, max_retries=3):
     """
-    Busca o package_code do pedido na Vnda.
+    Busca o primeiro pacote do pedido na Vnda (dict completo).
     Tenta primeiro GET /packages, depois GET /orders/{code} como fallback.
     """
     url = f"{VNDA_BASE_URL}/api/v2/orders/{order_code}/packages"
@@ -33,7 +38,7 @@ def buscar_package_code(order_code, max_retries=3):
                 pacotes = resp.json()
                 if isinstance(pacotes, list) and pacotes:
                     log.info(f"[{order_code}] Pacote encontrado via /packages: {pacotes[0].get('code')}")
-                    return pacotes[0].get("code")
+                    return pacotes[0]
                 break  # lista vazia — tenta fallback
             elif resp.status_code == 404:
                 log.warning(f"[{order_code}] Pedido não encontrado na Vnda.")
@@ -55,7 +60,7 @@ def buscar_package_code(order_code, max_retries=3):
             pacotes = resp2.json().get("packages", [])
             if pacotes:
                 log.info(f"[{order_code}] Pacote encontrado via /orders: {pacotes[0].get('code')}")
-                return pacotes[0].get("code")
+                return pacotes[0]
             log.warning(f"[{order_code}] Nenhum pacote no pedido.")
     except requests.exceptions.RequestException as e:
         log.warning(f"[{order_code}] Erro fallback: {e}")
@@ -107,6 +112,27 @@ def marcar_como_enviado(order_code, package_code):
     except requests.exceptions.RequestException as e:
         log.warning(f"[{order_code}] Erro ao chamar ship: {e}")
         return False
+
+
+def marcar_enviado_pela_tpl(order_code, sinal, simular=True):
+    """
+    Marca o pacote como enviado na Vnda a partir do evento de envio lido na página da TPL.
+    Retorna True quando o pacote está (ou já estava) enviado; em simulação, nunca grava.
+    """
+    data, evento = sinal
+    pacote = buscar_pacote(order_code)
+    if not pacote:
+        return False
+    ja_enviado = pacote.get("shipped_at")
+    if simular:
+        log.info(f"[{order_code}] [SIMULAÇÃO] TPL '{evento}' em {data} — marcaria como enviado. "
+                 f"Pacote {pacote.get('code')}: shipped_at={ja_enviado!r}, campos={sorted(pacote)}")
+        return False
+    if ja_enviado:
+        log.info(f"[{order_code}] Pacote já consta como enviado na Vnda ({ja_enviado}) — não chama /ship.")
+        return True
+    log.info(f"[{order_code}] TPL '{evento}' em {data} — acionando /ship.")
+    return marcar_como_enviado(order_code, pacote.get("code"))
 
 
 def incluir_rastreio(order_code, package_code, codigo, url="", company=""):

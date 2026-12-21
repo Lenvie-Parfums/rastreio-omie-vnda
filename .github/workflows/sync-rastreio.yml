@@ -49,6 +49,8 @@ jobs:
           APP_KEY_OMIE:    ${{ secrets.APP_KEY_OMIE }}
           APP_SECRET:      ${{ secrets.APP_SECRET }}
           DIAS_RETROATIVOS: ${{ vars.DIAS_RETROATIVOS }}
+          # Marcar enviado na Vnda pelo histórico da TPL: desligado | simular (padrão) | ativo
+          SHIP_TPL_MODO:   ${{ vars.SHIP_TPL_MODO }}
           VNDA_BASE_URL:   ${{ secrets.VNDA_BASE_URL }}
           VNDA_TOKEN:      ${{ secrets.VNDA_TOKEN }}
           VNDA_SHOP_HOST:  ${{ secrets.VNDA_SHOP_HOST }}
