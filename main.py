@@ -139,8 +139,10 @@ def sincronizar_rastreios():
             continue
 
         etapa = pedido.get("etapa", "")
-        url = pedido.get("url_rastreio", "")
         anterior = estado.get(order_code, {})
+        # sem rastreio no Omie, vale a URL que a sincronização já gravou na Vnda (vinda da TPL);
+        # sem isso, pedido já resolvido aparecia como "Sem URL" no resumo
+        url = pedido.get("url_rastreio", "") or anterior.get("url") or ""
         registro = {
             "url": url, "etapa": etapa,
             "enviado": bool(anterior.get("enviado")),
