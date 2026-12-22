@@ -111,7 +111,8 @@ def sincronizar_rastreios():
     ok = falhas = sem_order_code = ja_sincronizados = sem_url = 0
     candidatos_tpl = []
     api = {"casados": 0, "consultas": 0, "url_nova": 0, "url_diferente": 0,
-           "enviados": 0, "simulados_url": 0, "simulados_envio": 0, "por_campo": {}, "rejeitados": 0}
+           "enviados": 0, "simulados_url": 0, "simulados_envio": 0, "por_campo": {}, "rejeitados": 0,
+           "cancelados": 0}
 
     sessao_tpl, indice_tpl = _abrir_api_tpl()
     if sessao_tpl:
@@ -153,14 +154,15 @@ def sincronizar_rastreios():
         # --- API TPL: URL de rastreio e embarque direto da TPL ---
         detalhe = None
         id_tpl, campo_tpl = (sessao_tpl.casar(indice_tpl, order_code, pedido.get("numero_pedido"),
-                                               pedido.get("data_inclusao"))
+                                               pedido.get("data_inclusao"), pedido.get("data_faturamento"))
                              if sessao_tpl else (None, None))
         if not id_tpl and campo_tpl:
             api["rejeitados"] += 1
             if api["rejeitados"] <= 3:
                 item = getattr(sessao_tpl, "itens", {}).get(indice_tpl.get(("order", _texto(pedido.get("numero_pedido"))))) or {}
                 log.info(f"[{order_code}] NÃO casado ({campo_tpl}): Omie nº {pedido.get('numero_pedido')!r} "
-                         f"incluído {pedido.get('data_inclusao')!r}, TPL insert {item.get('insert')!r}")
+                         f"incluído {pedido.get('data_inclusao')!r}, faturado {pedido.get('data_faturamento')!r}, "
+                         f"TPL insert {item.get('insert')!r}")
         if id_tpl:
             api["casados"] += 1
             api["por_campo"][campo_tpl] = api["por_campo"].get(campo_tpl, 0) + 1
@@ -180,6 +182,18 @@ def sincronizar_rastreios():
             if detalhe:
                 registro["tpl_checado"] = int(time.time())
             time.sleep(0.5)
+
+        # sem consulta nesta execução (intervalo/limite), vale o cancelamento já visto antes
+        cancelado = detalhe.get("cancelado") if detalhe else anterior.get("cancelado")
+        if cancelado:
+            # gravar o link dispararia e-mail de rastreio para quem cancelou
+            registro["cancelado"] = True
+            api["cancelados"] += 1
+            registro["url"], registro["etapa"] = anterior.get("url"), anterior.get("etapa")
+            if detalhe:
+                log.info(f"[{order_code}] Cancelado na TPL (status {detalhe['status']} "
+                         f"{detalhe['status_msg']!r}) — não grava link nem envio.")
+            continue
 
         if detalhe and detalhe["url"]:
             if url and url != detalhe["url"]:
@@ -291,7 +305,7 @@ def sincronizar_rastreios():
     log.info(f"  Sem URL (Omie nem TPL):  {sem_url}")
     if sessao_tpl:
         log.info(f"  API TPL: casados {api['casados']}/{total} {api['por_campo']}, "
-                 f"rejeitados por data {api['rejeitados']}, "
+                 f"rejeitados por data {api['rejeitados']}, cancelados na TPL {api['cancelados']}, "
                  f"consultas {api['consultas']}, URL diferente do Omie {api['url_diferente']}")
         if TPL_API_MODO == "ativo":
             log.info(f"  API TPL: URLs novas {api['url_nova']}, marcados enviado {api['enviados']}")

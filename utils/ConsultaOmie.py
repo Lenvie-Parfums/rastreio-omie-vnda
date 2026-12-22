@@ -128,6 +128,7 @@ def listar_pedidos_com_rastreio():
                     "etapa":                    etapa,
                     "data_inclusao":            (ped.get("infoCadastro") or {}).get("dInc")
                                                 or cab.get("data_previsao") or "",
+                    "data_faturamento":         (ped.get("infoCadastro") or {}).get("dFat") or "",
                 }
 
             log.info(f"  Etapa {etapa} | Pagina {pagina}/{total_paginas}: {len(pedidos)} pedidos")

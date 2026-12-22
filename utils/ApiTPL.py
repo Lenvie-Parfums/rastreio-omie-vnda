@@ -26,6 +26,8 @@ URL_RASTREIO = "https://oms.tpl.com.br/tracking/{cliente}/-/{numero}"
 # order.code (situação macro) que só existem depois que o pacote saiu da TPL
 CODIGOS_ENVIADO = {60, 70, 75, 80, 90, 100, 110, 300, 400, 411, 500, 510,
                    1010, 1020, 1040, 1100, 10004}
+# order.code de pedido cancelado (doc get/orderdetail)
+CODIGOS_CANCELADO = {13, 200}
 
 
 def _data(valor):
@@ -136,16 +138,18 @@ class SessaoTPL:
                  f"com erp.numeropedido: {preenchidos['numeropedido']}).")
         return indice, lista
 
-    # o pedido entra na TPL no mesmo dia ou poucos dias depois de ser incluído no Omie
+    # o pedido entra na TPL no mesmo dia ou poucos dias depois de ser incluído no Omie; quando a
+    # nota demora a sair, entra só no faturamento (pode ser semanas depois da inclusão)
     DIAS_MAX_OMIE_TPL = 5
 
-    def casar(self, indice, order_code, numero_omie, data_omie=None):
+    def casar(self, indice, order_code, numero_omie, data_omie=None, data_faturamento=None):
         """
         (id_tpl, campo) do pedido da TPL que corresponde ao pedido do Omie, ou (None, motivo).
         1. código da Vnda → erp.numeroloja / erp.numeropedido
         2. nº do Omie → erp.numeropedido
         3. nº do Omie → "order" da TPL, SÓ se a data de entrada na TPL bater com a
-           inclusão no Omie (0 a DIAS_MAX_OMIE_TPL dias depois) — evita coincidência de números.
+           inclusão ou com o faturamento no Omie (0 a DIAS_MAX_OMIE_TPL dias depois de uma
+           das duas) — evita coincidência de números.
         """
         order_code, numero_omie = _texto(order_code), _texto(numero_omie)
         for campo, chave, origem in (("numeroloja", order_code, "vnda"), ("numeropedido", order_code, "vnda"),
@@ -155,15 +159,16 @@ class SessaoTPL:
         if numero_omie and ("order", numero_omie) in indice:
             id_tpl = indice[("order", numero_omie)]
             item = getattr(self, "itens", {}).get(id_tpl) or {}
-            d_tpl, d_omie = _data(item.get("insert")), _data(data_omie)
-            if d_tpl and d_omie and 0 <= (d_tpl - d_omie).days <= self.DIAS_MAX_OMIE_TPL:
+            d_tpl = _data(item.get("insert"))
+            datas_omie = [d for d in (_data(data_omie), _data(data_faturamento)) if d]
+            if d_tpl and any(0 <= (d_tpl - d).days <= self.DIAS_MAX_OMIE_TPL for d in datas_omie):
                 return id_tpl, "order=omie"
             return None, "order=omie com data incompatível"
         return None, None
 
     def detalhe(self, id_tpl):
         """
-        {"url", "status", "status_msg", "embarque", "transportadora", "enviado"} ou None.
+        {"url", "status", "status_msg", "embarque", "transportadora", "enviado", "cancelado"} ou None.
         """
         data = _post("get/orderdetail", {"auth": self.auth, "order": {"id": id_tpl}})
         if not data or not isinstance(data.get("order"), dict):
@@ -181,6 +186,7 @@ class SessaoTPL:
         if not url and self.numero_por_id.get(id_tpl):
             # a API não devolve trackerurl: monta a URL pública com o nº do pedido na TPL
             url = URL_RASTREIO.format(cliente=TPL_CLIENTE_RASTREIO, numero=self.numero_por_id[id_tpl])
+        enviado = status in CODIGOS_ENVIADO or _data(embarque) is not None
         return {
             "url": url,
             "status": status,
@@ -190,5 +196,8 @@ class SessaoTPL:
             # enviado = "Embarque Confirmado" na TPL (data de embarque válida) ou status da
             # transportadora (coletado em diante). O embarque vale mesmo com status de armazém
             # (20, 1150, 10003): a página de rastreio confirma a saída nesses casos.
-            "enviado": status in CODIGOS_ENVIADO or _data(embarque) is not None,
+            "enviado": enviado,
+            # cancelado e depois embarcado mesmo assim conta como enviado
+            "cancelado": status in CODIGOS_CANCELADO
+                         or (_data(eventos.get("cancelled")) is not None and not enviado),
         }
