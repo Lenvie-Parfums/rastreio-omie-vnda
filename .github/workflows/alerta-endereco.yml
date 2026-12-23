@@ -1,0 +1,45 @@
+name: Alerta de endereço (Vnda x Omie)
+
+on:
+  schedule:
+    # A cada 30 min, das 07h às 20h de SP (UTC-3). O GitHub pode atrasar ou pular disparos.
+    - cron: '11,41 10-22 * * *'
+  workflow_dispatch: {}
+
+# Grupo próprio: não entra na fila da sincronização de rastreio nem a cancela
+concurrency:
+  group: alerta-endereco
+  cancel-in-progress: false
+
+jobs:
+  conferir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+
+      - name: Restaurar estado (notas já conferidas e avisos já enviados)
+        uses: actions/cache@v4
+        with:
+          path: estado_enderecos.json
+          key: estado-enderecos-${{ github.run_id }}
+          restore-keys: estado-enderecos-
+
+      - name: Conferir endereços
+        env:
+          APP_KEY_OMIE:     ${{ secrets.APP_KEY_OMIE }}
+          APP_SECRET:       ${{ secrets.APP_SECRET }}
+          VNDA_BASE_URL:    ${{ secrets.VNDA_BASE_URL }}
+          VNDA_TOKEN:       ${{ secrets.VNDA_TOKEN }}
+          VNDA_SHOP_HOST:   ${{ secrets.VNDA_SHOP_HOST }}
+          SLACK_WEBHOOK_ENDERECOS: ${{ secrets.SLACK_WEBHOOK_ENDERECOS }}
+          # simular (padrão: só registra no log) | ativo (envia ao Slack)
+          ALERTA_ENDERECO_MODO: ${{ vars.ALERTA_ENDERECO_MODO }}
+          DIAS_RETROATIVOS: '3'
+        run: python confere_enderecos.py
